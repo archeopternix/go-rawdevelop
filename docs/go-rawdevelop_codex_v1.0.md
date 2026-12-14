@@ -2,14 +2,6 @@
 
 Version 1.0 | 2026-12-14 | Standalone RAW development library
 
-## 2. Engineering constraints
-
-Confirm the project license and record provenance and file-level permissions for any additional algorithm or profile data before redistribution. See the camera profile addendum for the LX matrix release gate.
-
-## 6. Ordered processing pipeline
-
-Validate the reconstruction stages on real clipped highlights and fine detail. Compare Malvar and RCD with identical calibration and rendering, and verify that neither uses masked optical-black rows around the active crop. Use samples outside the active rectangle only if upstream supplies a verified usable halo.
-
 ## 7. Sensor calibration and white balance
 
 Optional auto WB remains open. If implemented, use a conservative robust estimator that excludes saturated and strongly colored samples, and validate it on deliberately warm scenes and predominantly orange faded slides. Keep as-shot or calibrated session WB as the default. Kelvin/tint and dual-illuminant profiles remain future extensions.
@@ -18,7 +10,7 @@ Optional auto WB remains open. If implemented, use a conservative robust estimat
 
 ### 8.2 RCD
 
-Compare the Go implementation with an independently trusted RCD reference on difficult edges, textures and real slides. Inspect zippering, false color, noise, grain, and borders. Measure full-resolution wall time and peak memory for both RCD and Malvar. Change the default only after documenting quality and performance.
+Extend the [independent LX10 and LX15 comparison](camera-profiles.md#demosaicing) to real slides and difficult textures. Inspect zippering, false color, noise, film grain, and borders. Keep Malvar as the default unless measured slide quality justifies RCD's added time and memory.
 
 ### 8.3 AMaZE (optional advanced milestone)
 
@@ -26,7 +18,7 @@ Consider this only after RCD validation and a quality and cost comparison. Verif
 
 ## 9. Highlight recovery validation
 
-Compare recovery and clipping on genuine partly and fully clipped scenes. Inspect transitions for colored halos and confirm that full clipping and areas without sufficient donors are reported. Check rendered exposure and tone monotonicity on a grayscale ramp.
+Compare recovery and clipping on genuine exposure brackets with partially and fully clipped scenes. Inspect transitions for colored halos and use the shorter exposure to check hue and channel error. The [synthetic and digitally clipped LX10 checks](camera-profiles.md#highlight-recovery-and-slide-calibration) showed mixed channel error changes.
 
 ## 10. Slide digitization calibration
 
@@ -37,10 +29,6 @@ Validate a reusable gain map on a separate blank lightbox capture at the same fo
 ### 10.3 Measured color validation
 
 Measure the neutral error under the scanning light source and inspect actual daylight, artificial-light, and digitized slide captures. If an IT8 target and reference data are available, report median and 95th-percentile Delta E00 and inspect saturated colors. This does not require adding a matrix-fitting or profiling utility.
-
-## 12. Performance and memory
-
-Measure wall-clock and peak memory for each supported algorithm at full LX resolution, including the decoder input and render output. Recheck determinism and concurrent independent calls. If tiling or parallelism is introduced, verify numerical agreement and seams, bound workers, and include algorithm scratch in the memory estimate.
 
 ## 15. pcdgopng integration (future phase, no changes now)
 
@@ -78,15 +66,14 @@ Do not change current application in this delivery. Recheck actual main branch a
 ## 16. Remaining delivery milestones
 
 1. Obtain a genuine LX9 capture and a pinned decoder revision that can decode its full mosaic.
-2. Finish independently referenced RCD, real highlight, neutral, color, and lightbox validation.
-3. Record profile provenance and the owner’s decision on redistribution before promoting or bundling the LX profile.
+2. Finish the real slide, exposure-bracket, neutral, color, and lightbox checks.
+3. Record the owner’s decision on redistribution before promoting or bundling the LX profile.
 4. Publish the new validation measurements and rerun formatting, build, vet, module verification, and CGO-disabled cross-builds.
 
 ## 17. Remaining manual acceptance
 
 - Develop a genuine LX9 capture and compare geometry, sample scaling, levels, CFA, white balance, and rendering with a trusted processor. Verify original sample checksums and metadata stay unchanged.
-- Complete RCD, highlight, flat-field, and neutral/color checks above. Record source and setup for every capture and reference. Include an LX10 performance run so both verified encodings are represented.
-- Recheck cancellation and working-memory limits under RCD and recovery. No automated test files are authorized.
+- Record source and setup for every real slide, highlight, lightbox, neutral, and color capture used in the remaining checks. No automated test files are authorized.
 
 ## 18. References and unresolved items
 

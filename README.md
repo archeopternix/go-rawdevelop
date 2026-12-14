@@ -51,7 +51,7 @@ Use `DevelopDetailed` for the effective white-balance gains, transform, crop, or
 
 | Setting | Default | Other supported choices |
 |---|---|---|
-| Demosaicing | Malvar | RCD, with higher memory use and a pending reference comparison |
+| Demosaicing | Malvar | RCD, with higher runtime and memory use on the LX10 and LX15 validation captures |
 | White balance | As shot | Manual CFA gains, neutral sensor region |
 | Highlights | Clip | Local recovery when native saturation and neighboring color ratios permit it |
 | Exposure and tone | 0 EV, fixed luminance shoulder | Fixed exposure and linear clipping |
@@ -86,3 +86,11 @@ return rawdevelop.Develop(ctx, slide, opts)
 For spatial shading, build a `FlatFieldProfile` from one or more blank diffuser captures with matching sensor geometry and optics. Use `BuildFlatFieldWithDefects` to exclude known bad sites from the reference measurements. Supply the resulting profile as `Options.FlatField` and the defect map as `Options.Defects`. Set the flat field before measuring reference gains if you will use it for the session. Apply film restoration and export in the consuming application.
 
 See [camera profiles](docs/camera-profiles.md) for matrix conventions, local profile setup, and validation results. Go 1.27.3 is required. With the pinned decoder already in the module cache, build offline with `GOPROXY=off` and `CGO_ENABLED=0`.
+
+## Import a camera profile
+
+Use `ImportRawTherapeeMatrices` with a local RawTherapee `camconst.json`, its source revision, and the camera names whose D65 matrices you have verified. The returned profiles can be loaded together with `NewProfileSet` or saved individually as native JSON. Full RAW development also requires Bayer decoding for that camera in `go-rawdecode`. [Importer example and validation](docs/camera-profiles.md#import-a-rawtherapee-matrix)
+
+## License
+
+go-rawdevelop is licensed under GNU GPL version 2 only (`GPL-2.0-only`). See the [license text](LICENSE) and [algorithm, profile, and fixture provenance](docs/camera-profiles.md#provenance).
