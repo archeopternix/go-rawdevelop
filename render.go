@@ -9,9 +9,9 @@ import (
 )
 
 func render(ctx context.Context, mosaic []float32, sensorWidth int, sampling image.Rectangle,
-	cfa [4]int, info DevelopmentInfo) (*image.NRGBA64, error) {
+	cfa [4]int, info DevelopmentInfo, saturated, defects []bool) (*image.NRGBA64, uint64, error) {
 	if err := ctx.Err(); err != nil {
-		return nil, err
+		return nil, 0, err
 	}
 	xyzToRGB := [3][3]float64{
 		{3.2404542, -1.5371385, -0.4985314},
@@ -25,6 +25,17 @@ func render(ctx context.Context, mosaic []float32, sensorWidth int, sampling ima
 			color[r][c] *= exposure
 		}
 	}
+	demosaic := func(x, y int) [3]float64 {
+		return malvar(mosaic, sensorWidth, sampling, cfa, x, y)
+	}
+	if info.Demosaic == DemosaicRCD {
+		rcd, err := prepareRCD(ctx, mosaic, sensorWidth, sampling, cfa)
+		if err != nil {
+			return nil, 0, err
+		}
+		demosaic = rcd.pixel
+	}
+	recovery := highlightRecovery{mosaic, saturated, defects, sensorWidth, sampling, cfa}
 	crop := info.SensorCrop
 	w, h := crop.Dx(), crop.Dy()
 	outW, outH := w, h
@@ -32,14 +43,24 @@ func render(ctx context.Context, mosaic []float32, sensorWidth int, sampling ima
 		outW, outH = h, w
 	}
 	out := image.NewNRGBA64(image.Rect(0, 0, outW, outH))
+	var unrecovered uint64
 	for y := range h {
 		if err := ctx.Err(); err != nil {
-			return nil, err
+			return nil, 0, err
 		}
 		for x := range w {
-			rgb := matrixVector(color, malvar(mosaic, sensorWidth, sampling, cfa, crop.Min.X+x, crop.Min.Y+y))
+			sx, sy := crop.Min.X+x, crop.Min.Y+y
+			cameraRGB := demosaic(sx, sy)
+			if len(saturated) != 0 && info.ClippedSensorSites != 0 {
+				var missing bool
+				cameraRGB, missing = recovery.recover(sx, sy, cameraRGB)
+				if missing {
+					unrecovered++
+				}
+			}
+			rgb := matrixVector(color, cameraRGB)
 			if !finite(rgb[0]) || !finite(rgb[1]) || !finite(rgb[2]) {
-				return nil, fmt.Errorf("%w: color transform at (%d,%d)", ErrNumerical, x, y)
+				return nil, 0, fmt.Errorf("%w: color transform at (%d,%d)", ErrNumerical, x, y)
 			}
 			if info.Tone == ToneShoulder {
 				luma := 0.2126*rgb[0] + 0.7152*rgb[1] + 0.0722*rgb[2]
@@ -60,9 +81,9 @@ func render(ctx context.Context, mosaic []float32, sensorWidth int, sampling ima
 		}
 	}
 	if err := ctx.Err(); err != nil {
-		return nil, err
+		return nil, 0, err
 	}
-	return out, nil
+	return out, unrecovered, nil
 }
 
 func encodeSRGB(v float64) uint16 {

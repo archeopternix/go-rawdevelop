@@ -12,6 +12,12 @@ import (
 
 // BuildFlatField derives a bounded correction map from evenly lit Bayer captures.
 func BuildFlatField(ctx context.Context, refs []*rawdecode.Result, opts FlatFieldOptions) (*FlatFieldProfile, error) {
+	return BuildFlatFieldWithDefects(ctx, refs, opts, nil)
+}
+
+// BuildFlatFieldWithDefects excludes the listed sensor sites from every reference.
+// The gain at an excluded site is estimated from nearby samples of the same CFA phase.
+func BuildFlatFieldWithDefects(ctx context.Context, refs []*rawdecode.Result, opts FlatFieldOptions, defects *DefectMap) (*FlatFieldProfile, error) {
 	if ctx == nil || len(refs) == 0 {
 		return nil, fmt.Errorf("%w: flat field requires a context and reference captures", ErrInvalidOptions)
 	}
@@ -41,6 +47,9 @@ func BuildFlatField(ctx context.Context, refs []*rawdecode.Result, opts FlatFiel
 	// One integral image pair is reused across CFA sites.
 	integralSize := uint64((width+1)/2+1) * uint64((height+1)/2+1)
 	siteBytes := uint64(len(first.Samples))*4 + integralSize*16
+	if defects != nil {
+		siteBytes += uint64(len(first.Samples))
+	}
 	if siteBytes > defaultMaxWorkingBytes || uint64(len(refs)) > (defaultMaxWorkingBytes-siteBytes)/128 {
 		return nil, fmt.Errorf("%w: flat-field build exceeds working-memory budget", ErrLimit)
 	}
@@ -63,6 +72,10 @@ func BuildFlatField(ctx context.Context, refs []*rawdecode.Result, opts FlatFiel
 		if err != nil {
 			return nil, fmt.Errorf("flat-field reference %d: %w", i, err)
 		}
+	}
+	mask, err := prepareDefects(ctx, defects, frame.bounds)
+	if err != nil {
+		return nil, err
 	}
 	gains := make([]float32, len(first.Samples))
 	for y := range height {
@@ -98,6 +111,9 @@ func BuildFlatField(ctx context.Context, refs []*rawdecode.Result, opts FlatFiel
 					cal := calibrations[i]
 					if code > float64(frame.maxCode) {
 						return nil, fmt.Errorf("%w: flat-field sample exceeds bit depth", ErrInvalidSource)
+					}
+					if mask != nil && mask[index] {
+						continue
 					}
 					level := (code - cal.black[site]) / cal.rangeBySite[site]
 					if level >= 0.02 && level < 1 {

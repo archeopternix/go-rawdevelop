@@ -47,6 +47,42 @@ func develop(ctx context.Context, rw2, profilePath string, white []float64) (*im
 }
 ```
 
-Use `DevelopDetailed` for the effective white-balance gains, transform, crop, orientation, clipping count, and warnings. Defaults use as-shot white balance, Malvar demosaicing, the active sensor area, EXIF orientation, a fixed highlight shoulder, and zero EV. For a slide session, use manual gains or a neutral reference measured from a blank, evenly illuminated diffuser under the same setup. An optional flat-field map corrects spatial shading.
+Use `DevelopDetailed` for the effective white-balance gains, transform, crop, orientation, clipping count, and warnings. The output has zero-based bounds, opaque alpha, and display-encoded sRGB samples. Use the reported color space and white point when marking an exported image. Cancellation or a fatal error returns no image.
+
+| Setting | Default | Other supported choices |
+|---|---|---|
+| Demosaicing | Malvar | RCD, with higher memory use and a pending reference comparison |
+| White balance | As shot | Manual CFA gains, neutral sensor region |
+| Highlights | Clip | Local recovery when native saturation and neighboring color ratios permit it |
+| Exposure and tone | 0 EV, fixed luminance shoulder | Fixed exposure and linear clipping |
+| Geometry | Active area, EXIF orientation applied | Full sensor for diagnostics, orientation preserved |
+| Limits | 100 million sensor sites, 768 MiB estimated working allocations | Caller-supplied limits |
+
+`HighlightRecover` estimates missing color before the camera matrix. Clipping without usable recovery data produces a warning. `DemosaicAMaZE` and `WBAuto` return `ErrUnsupportedAlgorithm`. The working-memory estimate includes the output and excludes caller-owned input. Code can check errors with `errors.Is`.
+
+## Develop a slide session
+
+Photograph an evenly illuminated blank diffuser under the same optics, aperture, focal length, and light source. Choose a neutral region within the active sensor area and avoid clipping or near-black values. Measure gains once and reuse them at a fixed exposure for the session:
+
+```go
+// reference and slide are decoded RAW captures. opts has the matching
+// profile and any required levels for the reference capture.
+opts.WhiteBalance = rawdevelop.WhiteBalanceOptions{
+    Mode: rawdevelop.WBNeutralReference,
+    NeutralRegion: neutralRegion,
+}
+referenceResult, err := rawdevelop.DevelopDetailed(ctx, reference, opts)
+if err != nil {
+    return nil, err
+}
+opts.WhiteBalance = rawdevelop.WhiteBalanceOptions{
+    Mode: rawdevelop.WBManual,
+    Gains: referenceResult.Info.WhiteBalanceGains,
+}
+// Set opts.Levels for the slide capture if its calibration differs.
+return rawdevelop.Develop(ctx, slide, opts)
+```
+
+For spatial shading, build a `FlatFieldProfile` from one or more blank diffuser captures with matching sensor geometry and optics. Use `BuildFlatFieldWithDefects` to exclude known bad sites from the reference measurements. Supply the resulting profile as `Options.FlatField` and the defect map as `Options.Defects`. Set the flat field before measuring reference gains if you will use it for the session. Apply film restoration and export in the consuming application.
 
 See [camera profiles](docs/camera-profiles.md) for matrix conventions, local profile setup, and validation results. Go 1.27.3 is required. With the pinned decoder already in the module cache, build offline with `GOPROXY=off` and `CGO_ENABLED=0`.

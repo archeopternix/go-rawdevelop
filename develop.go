@@ -1,4 +1,15 @@
-// Package rawdevelop develops decoded camera mosaics into 16-bit sRGB.
+// Package rawdevelop develops native 2×2 Bayer mosaics from go-rawdecode
+// into opaque, display-encoded 16-bit sRGB at D65.
+//
+// The caller supplies a matching camera profile and any calibration missing
+// from the decoder. Development uses sensor coordinates for CFA phase,
+// calibration, and cropping. It applies orientation once and returns an
+// independently owned image with zero-based bounds.
+//
+// The package performs no file I/O during development. Inputs and option data
+// are read-only and must remain stable for the duration of a call. Independent
+// calls can run concurrently and share a ProfileSet. Development and
+// flat-field construction check context cancellation during processing.
 package rawdevelop
 
 import (
@@ -20,6 +31,8 @@ func Develop(ctx context.Context, src *rawdecode.Result, opts Options) (*image.N
 }
 
 // DevelopDetailed develops a RAW mosaic and reports effective settings and warnings.
+// Use errors.Is with ErrInvalidSource, ErrMissingCalibration, and the other
+// package errors. A fatal error or cancellation returns a nil result.
 func DevelopDetailed(ctx context.Context, src *rawdecode.Result, opts Options) (*Result, error) {
 	if ctx == nil {
 		return nil, fmt.Errorf("%w: nil context", ErrInvalidOptions)
@@ -43,9 +56,15 @@ func DevelopDetailed(ctx context.Context, src *rawdecode.Result, opts Options) (
 		return nil, fmt.Errorf("%w: EXIF orientation %d", ErrInvalidSource, meta.Orientation)
 	}
 	info := DevelopmentInfo{
-		Demosaic: DemosaicMalvar, HighlightMode: HighlightClip, Tone: opts.Tone,
+		Demosaic: opts.Demosaic, HighlightMode: opts.Highlight, Tone: opts.Tone,
 		ExposureEV: opts.ExposureEV, ColorSpace: "sRGB", WhitePoint: "D65",
 		SensorCrop: crop, OrientationApplied: 1, OriginalOrientation: meta.Orientation,
+	}
+	if info.Demosaic == DemosaicDefault {
+		info.Demosaic = DemosaicMalvar
+	}
+	if info.HighlightMode == HighlightDefault {
+		info.HighlightMode = HighlightClip
 	}
 	if info.Tone == ToneDefault {
 		info.Tone = ToneShoulder
@@ -89,7 +108,7 @@ func DevelopDetailed(ctx context.Context, src *rawdecode.Result, opts Options) (
 			if err != nil {
 				return err
 			}
-			// Malvar interpolates the balanced mosaic. Express the matrix in
+			// Demosaicing interpolates the balanced mosaic. Express the matrix in
 			// that basis by removing those gains before the XYZ transform.
 			for r := range matrix {
 				for c := range matrix[r] {
@@ -117,7 +136,11 @@ func DevelopDetailed(ctx context.Context, src *rawdecode.Result, opts Options) (
 	if err != nil {
 		return nil, err
 	}
-	mosaic, clipped, err := normalizeMosaic(ctx, src.Samples, frame, crop, calibration, profile != nil)
+	var saturated []bool
+	if info.HighlightMode == HighlightRecover {
+		saturated = make([]bool, len(src.Samples))
+	}
+	mosaic, clipped, err := normalizeMosaic(ctx, src.Samples, frame, crop, calibration, profile != nil, saturated)
 	if err != nil {
 		return nil, err
 	}
@@ -171,9 +194,12 @@ func DevelopDetailed(ctx context.Context, src *rawdecode.Result, opts Options) (
 			mosaic[i] = float32(v)
 		}
 	}
-	img, err := render(ctx, mosaic, width, sampling, frame.pattern, info)
+	img, unrecovered, err := render(ctx, mosaic, width, sampling, frame.pattern, info, saturated, mask)
 	if err != nil {
 		return nil, err
+	}
+	if unrecovered > 0 {
+		warnings = append(warnings, fmt.Sprintf("%d output pixels have highlight clipping without sufficient recovery data", unrecovered))
 	}
 	return &Result{Image: img, Info: info, Warnings: warnings}, nil
 }
@@ -186,7 +212,7 @@ func checkOptions(opts Options, active image.Rectangle) error {
 		!finite(opts.ExposureEV) || opts.ExposureEV < -32 || opts.ExposureEV > 32 {
 		return fmt.Errorf("%w: enum value or exposure outside the supported range", ErrInvalidOptions)
 	}
-	if opts.Demosaic >= DemosaicRCD || opts.Highlight == HighlightRecover || wb.Mode == WBAuto {
+	if opts.Demosaic == DemosaicAMaZE || wb.Mode == WBAuto {
 		return fmt.Errorf("%w: demosaic %d, highlight %d, white balance %d", ErrUnsupportedAlgorithm, opts.Demosaic, opts.Highlight, wb.Mode)
 	}
 	if (wb.Mode == WBManual && len(wb.Gains) != 4) || (wb.Mode != WBManual && len(wb.Gains) != 0) {
@@ -213,6 +239,12 @@ func checkWorkingBytes(sites int, crop image.Rectangle, opts Options) error {
 	if opts.Defects != nil {
 		perSite++
 	}
+	if opts.Highlight == HighlightRecover {
+		perSite++
+	}
+	if opts.Demosaic == DemosaicRCD {
+		perSite += 8 // Green and opposite-color reconstruction planes.
+	}
 	n := uint64(sites)
 	out := uint64(crop.Dx()) * uint64(crop.Dy())
 	if fixed > limit || n > (limit-fixed)/perSite ||
@@ -223,7 +255,7 @@ func checkWorkingBytes(sites int, crop image.Rectangle, opts Options) error {
 }
 
 func normalizeMosaic(ctx context.Context, samples []uint16, frame sensorFrame, crop image.Rectangle,
-	cal sensorCalibration, native bool) ([]float32, uint64, error) {
+	cal sensorCalibration, native bool, saturated []bool) ([]float32, uint64, error) {
 	denominator := cal.rangeBySite
 	if native {
 		// One shared divisor preserves the native-code camera RGB basis.
@@ -249,8 +281,13 @@ func normalizeMosaic(ctx context.Context, samples []uint16, frame sensorFrame, c
 				return nil, 0, fmt.Errorf("%w: black correction at (%d,%d)", ErrNumerical, x, y)
 			}
 			mosaic[y*width+x] = float32(value)
-			if inCropRow && x >= crop.Min.X && x < crop.Max.X && code >= cal.white[site] {
-				clipped++
+			if code >= cal.white[site] {
+				if saturated != nil {
+					saturated[y*width+x] = true
+				}
+				if inCropRow && x >= crop.Min.X && x < crop.Max.X {
+					clipped++
+				}
 			}
 		}
 	}

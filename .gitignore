@@ -29,6 +29,9 @@ go.work.sum
 # env file
 .env
 
+# Local camera matrix pending redistribution approval.
+/docs/panasonic-lx10-d65.local.json
+
 # Editor/IDE
 # .idea/
 # .vscode/
